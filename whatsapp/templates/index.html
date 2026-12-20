@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WhatsApp Send · Panel de envío</title>
+  <meta name="description" content="Interfaz local para enviar mensajes personalizados por WhatsApp Web.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23128c7e'/%3E%3Cpath d='M18 20h28v20H30l-8 7v-7h-4z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='fuentes.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='estilos.css') }}">
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="i-check-circle" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-message" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></symbol>
+  <symbol id="i-columns" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></symbol>
+</svg>
+
+<div class="app-shell">
+  <aside class="sidebar">
+    <a class="brand" href="#inicio" aria-label="WhatsApp Send, ir al inicio">
+      <span class="brand-mark"><svg class="ico"><use href="#i-chat"/></svg></span>
+      <span class="brand-text"><strong>WhatsApp</strong><span>Send</span></span>
+    </a>
+    <nav class="nav" aria-label="Secciones">
+      <a class="nav-item active" href="#seccion-contactos" data-section="seccion-contactos">
+        <svg class="ico"><use href="#i-users"/></svg><span>Contactos</span><em class="nav-badge" id="nav-contactos-count">0</em>
+      </a>
+      <a class="nav-item" href="#seccion-mensaje" data-section="seccion-mensaje">
+        <svg class="ico"><use href="#i-message"/></svg><span>Mensaje</span>
+      </a>
+      <a class="nav-item" href="#seccion-envio" data-section="seccion-envio">
+        <svg class="ico"><use href="#i-send"/></svg><span>Envío</span>
+      </a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="side-status" id="side-status" data-state="listo">
+        <span class="dot"></span>
+        <div><small>Estado</small><strong id="side-status-text">Listo para enviar</strong></div>
+      </div>
+      <p class="side-note">Los mensajes se envían desde tu propia sesión de WhatsApp Web. Todo ocurre en tu equipo.</p>
+    </div>
+  </aside>
+
+  <main class="main" id="inicio">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Panel de control</p>
+        <h1>Centro de envíos</h1>
+        <p class="topbar-sub">Elige tus contactos, escribe tu mensaje y envíalo por WhatsApp Web en tres pasos simples.</p>
+      </div>
+      <div class="topbar-actions">
+        <span class="mode-pill" id="mode-pill" data-mode="simulacion">
+          <svg class="ico"><use href="#i-eye"/></svg><span id="mode-pill-text">Modo simulación</span>
+        </span>
+      </div>
+    </header>
+
+    <section class="stats" aria-label="Resumen del envío">
+      <article class="stat-card">
+        <div class="stat-icon tone-green"><svg class="ico"><use href="#i-users"/></svg></div>
+        <div class="stat-body"><span class="stat-label">Contactos</span><strong class="stat-value" id="stat-total">0</strong><span class="stat-sub" id="stat-total-sub">—</span></div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-icon tone-blue"><svg class="ico"><use href="#i-check-circle"/></svg></div>
+        <div class="stat-body"><span class="stat-label">Seleccionados</span><strong class="stat-value" id="stat-seleccionados">0</strong><span class="stat-sub" id="stat-seleccionados-sub">—</span></div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-icon tone-teal"><svg class="ico"><use href="#i-send"/></svg></div>
+        <div class="stat-body"><span class="stat-label" id="stat-enviados-label">Enviados</span><strong class="stat-value" id="stat-enviados">0</strong><span class="stat-sub" id="stat-enviados-sub">Sin envíos aún</span></div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-icon tone-amber"><svg class="ico"><use href="#i-clock"/></svg></div>
+        <div class="stat-body"><span class="stat-label">Tiempo estimado</span><strong class="stat-value" id="stat-tiempo">0 s</strong><span class="stat-sub" id="stat-tiempo-sub">—</span></div>
+      </article>
+    </section>
+
+    <div class="layout">
+      <div class="col-main">
+        <section class="card" id="seccion-contactos">
+          <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
+            <svg class="ico"><use href="#i-upload"/></svg><span>Suelta el archivo para cargarlo</span>
+          </div>
+          <div class="card-head">
+            <div class="card-title">
+              <span class="step">1</span>
+              <div><h2>Contactos</h2><p id="archivo-info">Cargando base de datos…</p></div>
+            </div>
+            <div class="card-head-actions">
+              <button class="btn btn-ghost btn-sm" id="btn-restaurar" type="button" title="Volver a cargar whatsapp/Data/principal.xlsx">
+                <svg class="ico"><use href="#i-refresh"/></svg>Principal
+              </button>
+              <button class="btn btn-soft btn-sm" id="btn-subir" type="button">
+                <svg class="ico"><use href="#i-upload"/></svg>Subir archivo
+              </button>
+              <input type="file" id="input-archivo" accept=".xlsx,.xlsm,.csv" hidden>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <label class="search">
+              <svg class="ico"><use href="#i-search"/></svg>
+              <input id="buscador" type="search" placeholder="Buscar por nombre o teléfono…" autocomplete="off" aria-label="Buscar contacto">
+            </label>
+            <div class="toolbar-actions">
+              <button class="btn btn-link" id="btn-todos" type="button">Seleccionar todos</button>
+              <span class="toolbar-sep" aria-hidden="true"></span>
+              <button class="btn btn-link muted" id="btn-ninguno" type="button">Quitar selección</button>
+            </div>
+          </div>
+
+          <div class="table-wrap" id="table-wrap">
+            <table class="contacts-table">
+              <thead>
+                <tr>
+                  <th class="col-check"><input type="checkbox" id="check-todos" aria-label="Seleccionar todos los contactos visibles"></th>
+                  <th>Contacto</th>
+                  <th>Teléfono</th>
+                  <th>Estado</th>
+                </tr>
+              </thead>
+              <tbody id="tabla-contactos"></tbody>
+            </table>
+            <div class="empty-state" id="contactos-vacios" hidden>
+              <span class="empty-icon"><svg class="ico"><use href="#i-inbox"/></svg></span>
+              <strong id="vacios-titulo">No hay contactos para mostrar</strong>
+              <p id="vacios-texto">Sube un archivo de Excel o CSV para comenzar.</p>
+            </div>
+          </div>
+
+          <div class="mapping-bar" id="mapping-bar" hidden>
+            <div class="mapping-info"><svg class="ico"><use href="#i-columns"/></svg><span>Columnas del archivo</span></div>
+            <label>Nombres <select id="sel-col-nombre" aria-label="Columna de nombres"></select></label>
+            <label>Teléfono <select id="sel-col-telefono" aria-label="Columna de teléfono"></select></label>
+          </div>
+        </section>
+
+        <section class="card" id="seccion-mensaje">
+          <div class="card-head">
+            <div class="card-title">
+              <span class="step">2</span>
+              <div><h2>Mensaje</h2><p>Escribe el mensaje y personalízalo con variables.</p></div>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="btn-restaurar-mensaje" type="button">
+              <svg class="ico"><use href="#i-refresh"/></svg>Mensaje original
+            </button>
+          </div>
+
+          <div class="variables" id="variables">
+            <span class="variables-label">Insertar variable:</span>
+            <button class="chip" type="button" data-var="{nombre}"><code>{nombre}</code><small>Nombre completo</small></button>
+            <button class="chip" type="button" data-var="{primer_nombre}"><code>{primer_nombre}</code><small>Primer nombre</small></button>
+            <button class="chip" type="button" data-var="{telefono}"><code>{telefono}</code><small>Teléfono</small></button>
+          </div>
+
+          <textarea id="mensaje" class="message-input" spellcheck="true" placeholder="Escribe aquí tu mensaje…" aria-label="Mensaje a enviar"></textarea>
+          <div class="message-meta">
+            <span id="char-count">0 caracteres</span><span class="dot-sep">·</span>
+            <span id="line-count">0 líneas</span>
+            <span class="message-hint">Se codifica automáticamente para el enlace de WhatsApp</span>
+          </div>
+
+          <div class="preview-label"><svg class="ico"><use href="#i-eye"/></svg>Vista previa</div>
+          <div class="wa-preview">
+            <div class="wa-head">
+              <div class="wa-avatar" id="preview-avatar">?</div>
+              <div><strong id="preview-nombre">Contacto de ejemplo</strong><span id="preview-telefono">+57 300 000 0000</span></div>
+              <span class="wa-online" title="En línea"></span>
+            </div>
+            <div class="wa-chat">
+              <div class="wa-bubble">
+                <p id="preview-mensaje"></p>
+                <span class="wa-time">10:30
+                  <svg class="ico wa-checks" viewBox="0 0 24 24"><polyline points="1 12 5 16 12 8"/><polyline points="9 12 13 16 22 6"/></svg>
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <aside class="col-side">
+        <section class="card send-card" id="seccion-envio">
+          <div class="card-head">
+            <div class="card-title">
+              <span class="step">3</span>
+              <div><h2>Envío</h2><p>Elige el modo, ajusta los tiempos y comienza.</p></div>
+            </div>
+          </div>
+
+          <div class="field-label">Modo de ejecución</div>
+          <div class="segmented" id="segmented" data-modo="simulacion" role="radiogroup" aria-label="Modo de ejecución">
+            <button type="button" class="seg-btn active" data-modo="simulacion" role="radio" aria-checked="true">
+              <svg class="ico"><use href="#i-eye"/></svg>
+              <span><strong>Simulación</strong><small>Prueba sin abrir WhatsApp</small></span>
+            </button>
+            <button type="button" class="seg-btn" data-modo="real" role="radio" aria-checked="false">
+              <svg class="ico"><use href="#i-send"/></svg>
+              <span><strong>Envío real</strong><small>Abre WhatsApp Web</small></span>
+            </button>
+          </div>
+
+          <div class="notice notice-warning" id="aviso-real" hidden>
+            <svg class="ico"><use href="#i-alert"/></svg>
+            <p><strong>Antes de empezar:</strong> inicia sesión en <em>web.whatsapp.com</em> en tu navegador predeterminado. Mientras el envío esté activo no uses el mouse ni el teclado: el proceso pulsa <kbd>Enter</kbd> y <kbd>Ctrl</kbd>+<kbd>W</kbd> automáticamente.</p>
+          </div>
+
+          <div class="field-label">Tiempos de espera <span class="field-hint">(segundos)</span></div>
+          <div class="delays-grid">
+            <label class="delay-field"><span>Carga de WhatsApp Web</span>
+              <div class="input-suffix"><input id="demora-carga" type="number" min="0" max="120" step="0.5" value="10" inputmode="decimal"><span>s</span></div>
+            </label>
+            <label class="delay-field"><span>Espera antes de Enter</span>
+              <div class="input-suffix"><input id="demora-envio" type="number" min="0" max="120" step="0.5" value="5" inputmode="decimal"><span>s</span></div>
+            </label>
+            <label class="delay-field"><span>Espera tras enviar</span>
+              <div class="input-suffix"><input id="demora-cierre" type="number" min="0" max="120" step="0.5" value="5" inputmode="decimal"><span>s</span></div>
+            </label>
+            <label class="delay-field"><span>Pausa entre contactos</span>
+              <div class="input-suffix"><input id="demora-entre" type="number" min="0" max="120" step="0.5" value="1" inputmode="decimal"><span>s</span></div>
+            </label>
+          </div>
+
+          <div class="summary-box">
+            <div class="summary-row"><span>Destinatarios</span><strong id="resumen-destinatarios">0 contactos</strong></div>
+            <div class="summary-row"><span>Tiempo por contacto</span><strong id="resumen-por-contacto">0 s</strong></div>
+            <div class="summary-row total"><span>Duración estimada</span><strong id="resumen-duracion">0 s</strong></div>
+          </div>
+
+          <div class="send-actions" id="acciones-inactivas">
+            <button class="btn btn-primary btn-lg" id="btn-iniciar" type="button" disabled>
+              <svg class="ico"><use href="#i-send"/></svg><span id="btn-iniciar-texto">Iniciar simulación</span>
+            </button>
+          </div>
+          <div class="send-actions" id="acciones-activas" hidden>
+            <button class="btn btn-warning btn-lg" id="btn-pausar" type="button">
+              <svg class="ico"><use href="#i-pause"/></svg><span id="btn-pausar-texto">Pausar</span>
+            </button>
+            <button class="btn btn-danger-soft btn-lg" id="btn-detener" type="button">
+              <svg class="ico"><use href="#i-stop"/></svg><span>Detener</span>
+            </button>
+          </div>
+
+          <div class="progress-panel" id="progress-panel" data-estado="inactivo" hidden>
+            <div class="progress-head">
+              <span class="progress-state" id="progress-state"><span class="spinner" aria-hidden="true"></span><span id="progress-state-text">Enviando…</span></span>
+              <strong id="progress-count">0 / 0</strong>
+            </div>
+            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+            <div class="progress-current" id="progress-current">—</div>
+          </div>
+
+          <div class="log-panel" id="log-panel" hidden>
+            <div class="log-head"><span><svg class="ico"><use href="#i-terminal"/></svg>Registro de actividad</span></div>
+            <div class="log-body" id="log-body" role="log" aria-live="polite"></div>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <footer class="footer">WhatsApp Send · Herramienta local · Los mensajes se envían desde tu navegador con tu sesión de WhatsApp Web.</footer>
+  </main>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+
+<div class="modal" id="modal-confirmar" hidden>
+  <div class="modal-backdrop" data-close-modal></div>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-titulo">
+    <div class="modal-icon"><svg class="ico"><use href="#i-alert"/></svg></div>
+    <h3 id="modal-titulo">¿Iniciar envío real?</h3>
+    <p>Se abrirán pestañas en tu navegador para cada contacto y se pulsará <kbd>Enter</kbd> automáticamente. No uses el mouse ni el teclado durante el proceso.</p>
+    <ul class="modal-list">
+      <li><span>Destinatarios</span><strong id="modal-destinatarios">0</strong></li>
+      <li><span>Duración estimada</span><strong id="modal-duracion">0 s</strong></li>
+      <li><span>Modo</span><strong>Envío real por WhatsApp Web</strong></li>
+    </ul>
+    <label class="modal-check">
+      <input type="checkbox" id="modal-confirmo">
+      <span>Confirmo que tengo WhatsApp Web abierto con mi sesión iniciada y que no usaré el equipo durante el envío.</span>
+    </label>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" type="button" data-close-modal>Cancelar</button>
+      <button class="btn btn-primary" id="btn-confirmar-envio" type="button" disabled>
+        <svg class="ico"><use href="#i-send"/></svg>Confirmar y enviar
+      </button>
+    </div>
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
