@@ -2,3 +2,6 @@
 __pycache__/
 *.pyc
 .DS_Store
+whatsapp/.perfil_navegador/
+whatsapp/Data/*
+!whatsapp/Data/ejemplo.xlsx

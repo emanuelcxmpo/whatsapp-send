@@ -1,4 +1,6 @@
 Flask>=2.3
 pandas>=2.0
 openpyxl>=3.1
+phonenumbers>=8.13
+playwright>=1.49
 pyautogui>=0.9.54

@@ -5,6 +5,7 @@
   const STORAGE_KEY = 'whatsapp-send-ui-v1';
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+  const APP_TOKEN = ($('meta[name="app-token"]') || {}).content || '';
 
   const el = {
     sideStatus: $('#side-status'),
@@ -78,6 +79,7 @@
     progressCurrent: $('#progress-current'),
     logPanel: $('#log-panel'),
     logBody: $('#log-body'),
+    btnExportar: $('#btn-exportar'),
 
     toasts: $('#toasts'),
     modal: $('#modal-confirmar'),
@@ -103,6 +105,7 @@
     modalPayload: null,
     guardarTimer: null,
     dragDepth: 0,
+    reporteExportando: false,
   };
 
   // ---------------------------------------------------------------------
@@ -166,9 +169,11 @@
   }
 
   async function api(url, opciones = {}) {
+    const cabeceras = new Headers(opciones.headers || {});
+    cabeceras.set('X-App-Token', APP_TOKEN);
     let respuesta;
     try {
-      respuesta = await fetch(url, opciones);
+      respuesta = await fetch(url, { ...opciones, headers: cabeceras });
     } catch (error) {
       throw new Error('No se pudo conectar con el servidor local. ¿Sigue en ejecución?');
     }
@@ -271,14 +276,21 @@
     return state.contactos.find((c) => c.id === id);
   }
 
-  function aplicarContactos(datos) {
+  function aplicarContactos(datos, opciones = {}) {
+    const conservarSeleccion = !!opciones.conservarSeleccion;
+    const seleccionPrevia = state.seleccionados;
     state.contactos = Array.isArray(datos.contactos) ? datos.contactos : [];
     state.columnas = Array.isArray(datos.columnas) ? datos.columnas : [];
     state.mapeo = datos.mapeo || { nombre: null, telefono: null };
     state.archivo = datos.archivo || '';
-    state.seleccionados = new Set(state.contactos.filter((c) => c.valido).map((c) => c.id));
-    state.filtro = '';
-    el.buscador.value = '';
+    const validos = new Set(state.contactos.filter((c) => c.valido).map((c) => c.id));
+    if (conservarSeleccion) {
+      state.seleccionados = new Set(Array.from(seleccionPrevia).filter((id) => validos.has(id)));
+    } else {
+      state.seleccionados = validos;
+      state.filtro = '';
+      el.buscador.value = '';
+    }
     poblarSelectsMapeo();
     renderTodo();
     aplicarBloqueo();
@@ -312,10 +324,22 @@
     const bloqueado = ocupado();
     const filas = visibles.map((c) => {
       const seleccionado = state.seleccionados.has(c.id);
-      const clases = [seleccionado ? 'selected' : '', c.valido ? '' : 'invalid'].filter(Boolean).join(' ');
-      const estado = c.valido
-        ? '<span class="badge ok">Válido</span>'
-        : `<span class="badge warn" title="${escapeHtml(c.motivo || 'Revisar número')}">Revisar</span>`;
+      const clases = [
+        seleccionado ? 'selected' : '',
+        c.valido ? '' : 'invalid',
+        c.en_baja ? 'en-baja' : '',
+      ].filter(Boolean).join(' ');
+      let estado;
+      if (c.en_baja) {
+        estado = '<span class="badge warn" title="Este contacto pidió no recibir mensajes">En baja</span>';
+      } else if (c.valido) {
+        estado = '<span class="badge ok">Válido</span>';
+      } else {
+        estado = `<span class="badge warn" title="${escapeHtml(c.motivo || 'Revisar número')}">Revisar</span>`;
+      }
+      const accion = c.telefono
+        ? `<button type="button" class="btn-baja${c.en_baja ? ' quitar' : ''}" data-accion="${c.en_baja ? 'quitar' : 'baja'}" ${bloqueado ? 'disabled' : ''} title="${c.en_baja ? 'Quitar de la lista de bajas' : 'Marcar como baja: no se enviará a este número'}">${c.en_baja ? 'Reactivar' : 'Baja'}</button>`
+        : '<span class="muted-dash">—</span>';
       return `
         <tr data-id="${c.id}" class="${clases}">
           <td class="col-check">
@@ -329,6 +353,7 @@
           </td>
           <td><span class="contact-phone">${c.telefono ? `+${escapeHtml(c.telefono)}` : '—'}</span></td>
           <td>${estado}</td>
+          <td class="col-acciones">${accion}</td>
         </tr>`;
     }).join('');
 
@@ -544,18 +569,23 @@
   function renderStats() {
     const total = state.contactos.length;
     const validos = state.contactos.filter((c) => c.valido).length;
+    const enBaja = state.contactos.filter((c) => c.en_baja).length;
     const invalidos = total - validos;
+    const porRevisar = Math.max(0, invalidos - enBaja);
     el.statTotal.textContent = numero.format(total);
     el.navContactosCount.textContent = numero.format(total);
     if (!total) {
       el.statTotalSub.textContent = 'Sin archivo cargado';
       el.archivoInfo.textContent = 'Sin archivo cargado · sube un Excel o CSV';
-    } else if (invalidos > 0) {
-      el.statTotalSub.textContent = `${numero.format(validos)} válidos · ${numero.format(invalidos)} por revisar`;
-      el.archivoInfo.textContent = `${state.archivo} · ${plural(total, 'contacto', 'contactos')} · ${numero.format(invalidos)} por revisar`;
     } else {
-      el.statTotalSub.textContent = `${numero.format(validos)} listos para enviar`;
-      el.archivoInfo.textContent = `${state.archivo} · ${plural(total, 'contacto', 'contactos')} listos para enviar`;
+      const partesSub = [`${numero.format(validos)} listos para enviar`];
+      if (enBaja > 0) partesSub.push(`${numero.format(enBaja)} en baja`);
+      if (porRevisar > 0) partesSub.push(`${numero.format(porRevisar)} por revisar`);
+      el.statTotalSub.textContent = partesSub.join(' · ');
+      const partesInfo = [plural(total, 'contacto', 'contactos')];
+      if (enBaja > 0) partesInfo.push(`${numero.format(enBaja)} en baja`);
+      if (porRevisar > 0) partesInfo.push(`${numero.format(porRevisar)} por revisar`);
+      el.archivoInfo.textContent = `${state.archivo} · ${partesInfo.join(' · ')}`;
     }
 
     const seleccionados = state.seleccionados.size;
@@ -740,6 +770,11 @@
       if (logs.length) renderLogs(logs);
     }
 
+    const hayResultados = !!(t && Array.isArray(t.resultados) && t.resultados.length);
+    if (el.btnExportar) {
+      el.btnExportar.disabled = !hayResultados || state.reporteExportando;
+    }
+
     // Bloqueo de controles solo cuando cambia el estado
     if (state.bloqueoAplicado !== activo) {
       state.bloqueoAplicado = activo;
@@ -804,6 +839,82 @@
   }
 
   // ---------------------------------------------------------------------
+  // Bajas y reporte
+  // ---------------------------------------------------------------------
+  async function alternarBaja(contacto, accion) {
+    if (ocupado()) return;
+    const quitar = accion === 'quitar';
+    try {
+      const datos = await api(quitar ? '/api/bajas/quitar' : '/api/bajas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ telefono: contacto.telefono, nombre: contacto.nombre }),
+      });
+      aplicarContactos(datos, { conservarSeleccion: true });
+      const nombre = contacto.nombre || 'El contacto';
+      mostrarToast(
+        quitar
+          ? `${nombre} se quitó de la lista de bajas.`
+          : `${nombre} se marcó como baja y se excluirá de los envíos.`,
+        quitar ? 'success' : 'warning',
+        4500,
+      );
+    } catch (error) {
+      mostrarToast(error.message, 'error', 6500);
+    }
+  }
+
+  async function exportarReporte() {
+    const t = state.trabajo;
+    if (!t || !Array.isArray(t.resultados) || !t.resultados.length) {
+      mostrarToast('Todavía no hay resultados para exportar.', 'warning');
+      return;
+    }
+    state.reporteExportando = true;
+    if (el.btnExportar) el.btnExportar.disabled = true;
+    try {
+      const respuesta = await fetch('/api/reporte', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-App-Token': APP_TOKEN },
+        body: JSON.stringify({ incluir_telefonos: false }),
+      });
+      if (!respuesta.ok) {
+        let detalle = `Error del servidor (${respuesta.status}).`;
+        try {
+          const datos = await respuesta.json();
+          if (datos && datos.error) detalle = datos.error;
+        } catch (error) {
+          /* la respuesta de error no era JSON */
+        }
+        throw new Error(detalle);
+      }
+      const blob = await respuesta.blob();
+      const disposicion = respuesta.headers.get('Content-Disposition') || '';
+      const coincidencia = /filename="?([^";]+)"?/i.exec(disposicion);
+      const nombre = coincidencia ? coincidencia[1] : 'reporte-whatsapp-sin-telefonos.csv';
+      const url = URL.createObjectURL(blob);
+      const enlace = document.createElement('a');
+      enlace.href = url;
+      enlace.download = nombre;
+      document.body.appendChild(enlace);
+      enlace.click();
+      enlace.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      mostrarToast('Reporte exportado sin números de teléfono.', 'success', 4200);
+    } catch (error) {
+      const mensaje = error instanceof TypeError
+        ? 'No se pudo conectar con el servidor local. ¿Sigue en ejecución?'
+        : (error.message || 'No se pudo exportar el reporte.');
+      mostrarToast(mensaje, 'error', 6500);
+    } finally {
+      state.reporteExportando = false;
+      if (el.btnExportar) {
+        el.btnExportar.disabled = !(state.trabajo && state.trabajo.resultados && state.trabajo.resultados.length);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------
   // Iniciar, pausar y detener
   // ---------------------------------------------------------------------
   async function lanzarEnvio(ids, demoras, mensaje, simulacion) {
@@ -818,7 +929,7 @@
       mostrarToast(
         simulacion
           ? 'Simulación iniciada.'
-          : 'Envío real iniciado. No uses el mouse ni el teclado.',
+          : 'Envío real iniciado. Sigue las indicaciones en la ventana de automatización.',
         simulacion ? 'info' : 'warning', 5000,
       );
       if (ocupado()) iniciarPolling();
@@ -970,7 +1081,14 @@
       const fila = evento.target.closest('tr[data-id]');
       if (!fila) return;
       const contacto = contactoPorId(Number(fila.dataset.id));
-      if (!contacto || !contacto.valido) return;
+      if (!contacto) return;
+      const botonBaja = evento.target.closest('.btn-baja');
+      if (botonBaja) {
+        evento.preventDefault();
+        alternarBaja(contacto, botonBaja.dataset.accion);
+        return;
+      }
+      if (!contacto.valido) return;
       if (evento.target.matches('.row-check')) return;
       toggleSeleccion(contacto);
     });
@@ -1053,6 +1171,7 @@
     el.btnIniciar.addEventListener('click', iniciarEnvio);
     el.btnPausar.addEventListener('click', alternarPausa);
     el.btnDetener.addEventListener('click', detenerEnvio);
+    if (el.btnExportar) el.btnExportar.addEventListener('click', exportarReporte);
 
     // Modal
     el.modal.addEventListener('click', (evento) => {

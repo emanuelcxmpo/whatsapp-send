@@ -5,25 +5,43 @@ y el gestor de envíos en segundo plano que consume la interfaz web.
 """
 from __future__ import annotations
 
+import csv
 import io
+import json
 import re
 import threading
 import time
 import unicodedata
-import webbrowser
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 import pandas as pd
+import phonenumbers
+from phonenumbers import NumberParseException, PhoneNumberFormat
+
+from navegador import (
+    EnvioCancelado,
+    EnvioFallido,
+    MotorFatal,
+    MotorWhatsAppWeb,
+    NumeroInvalido,
+    motor_disponible,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "Data"
 ARCHIVO_POR_DEFECTO = DATA_DIR / "principal.xlsx"
+ARCHIVO_EJEMPLO = DATA_DIR / "ejemplo.xlsx"
+ARCHIVO_BAJAS = DATA_DIR / "bajas.json"
+PERFIL_NAVEGADOR = BASE_DIR / ".perfil_navegador"
 
 VARIABLES = ("nombre", "primer_nombre", "telefono")
 EXTENSIONES_PERMITIDAS = {".xlsx", ".xlsm", ".csv"}
+REGION_POR_DEFECTO = "CO"
+MAX_FILAS = 5000
+MAX_ARCHIVO_BYTES = 10 * 1024 * 1024
 
 MENSAJE_POR_DEFECTO = (
     "¡Gracias por haber participado de Avivando el fuego de la participación juvenil! 🔥\n"
@@ -64,7 +82,7 @@ def hora_corta() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
-def normalizar_telefono(valor: Any) -> str:
+def _digitos_telefono(valor: Any) -> str:
     """Devuelve solo los dígitos del teléfono (admite números de Excel)."""
     if valor is None:
         return ""
@@ -84,8 +102,65 @@ def normalizar_telefono(valor: Any) -> str:
     return re.sub(r"\D", "", texto)
 
 
+def analizar_telefono(
+    valor: Any, region: str = REGION_POR_DEFECTO
+) -> dict[str, Any]:
+    """Valida y normaliza un teléfono a formato internacional (sin el +).
+
+    Acepta números nacionales (usando ``region`` como país por defecto) o
+    internacionales con prefijo ``+`` / código de país.
+    """
+    original = "" if valor is None else str(valor).strip()
+    digitos = _digitos_telefono(valor)
+    resultado: dict[str, Any] = {
+        "telefono": digitos,
+        "valido": False,
+        "motivo": "",
+        "pais": "",
+    }
+    if not digitos:
+        resultado["motivo"] = "Sin teléfono"
+        return resultado
+    if len(digitos) < 8 or len(digitos) > 15:
+        resultado["motivo"] = f"Teléfono inválido ({len(digitos)} dígitos)"
+        return resultado
+
+    candidatos: list[tuple[str, str | None]] = []
+    if original.startswith("+"):
+        candidatos.append((f"+{digitos}", None))
+    else:
+        if len(digitos) >= 11:
+            candidatos.append((f"+{digitos}", None))
+        candidatos.append((digitos, region))
+
+    numero = None
+    for texto, reg in candidatos:
+        try:
+            analizado = phonenumbers.parse(texto, reg)
+        except NumberParseException:
+            continue
+        if phonenumbers.is_valid_number(analizado):
+            numero = analizado
+            break
+
+    if numero is None:
+        resultado["motivo"] = "Teléfono inválido o incompleto"
+        return resultado
+
+    e164 = phonenumbers.format_number(numero, PhoneNumberFormat.E164)
+    resultado["telefono"] = e164.lstrip("+")
+    resultado["valido"] = True
+    resultado["pais"] = phonenumbers.region_code_for_number(numero) or ""
+    return resultado
+
+
+def normalizar_telefono(valor: Any) -> str:
+    """Devuelve el teléfono normalizado a formato internacional sin '+'."""
+    return analizar_telefono(valor)["telefono"]
+
+
 def telefono_es_valido(digitos: str) -> bool:
-    return 8 <= len(digitos) <= 15
+    return analizar_telefono(digitos)["valido"]
 
 
 def personalizar_mensaje(plantilla: str, contacto: dict[str, Any]) -> str:
@@ -117,6 +192,10 @@ def leer_dataframe(datos: bytes, nombre_archivo: str) -> pd.DataFrame:
         raise ErrorDatos(
             "Formato no soportado. Usa un archivo .xlsx, .xlsm o .csv."
         )
+    if len(datos) > MAX_ARCHIVO_BYTES:
+        raise ErrorDatos(
+            f"El archivo supera el límite de {MAX_ARCHIVO_BYTES // (1024 * 1024)} MB."
+        )
     try:
         if extension == ".csv":
             df = None
@@ -128,6 +207,7 @@ def leer_dataframe(datos: bytes, nombre_archivo: str) -> pd.DataFrame:
                         encoding=codificacion,
                         sep=None,
                         engine="python",
+                        nrows=MAX_FILAS + 1,
                     )
                     break
                 except UnicodeDecodeError as exc:
@@ -135,13 +215,21 @@ def leer_dataframe(datos: bytes, nombre_archivo: str) -> pd.DataFrame:
             if df is None:
                 raise ErrorDatos(f"No se pudo leer el CSV: {ultimo_error}")
         else:
-            df = pd.read_excel(io.BytesIO(datos))
+            df = pd.read_excel(
+                io.BytesIO(datos),
+                nrows=MAX_FILAS + 1,
+            )
     except ErrorDatos:
         raise
     except Exception as exc:
         raise ErrorDatos(f"No se pudo leer el archivo: {exc}") from exc
 
     df = df.dropna(how="all").dropna(axis=1, how="all")
+    if len(df) > MAX_FILAS:
+        raise ErrorDatos(
+            f"El archivo tiene más de {MAX_FILAS} filas. "
+            "Divide la base en archivos más pequeños."
+        )
     if df.empty or len(df.columns) == 0:
         raise ErrorDatos("El archivo no contiene datos.")
     df.columns = [str(columna).strip() for columna in df.columns]
@@ -189,32 +277,46 @@ def detectar_columnas(df: pd.DataFrame) -> tuple[str, str]:
 
 
 def construir_contactos(
-    df: pd.DataFrame, col_nombre: str, col_telefono: str
+    df: pd.DataFrame,
+    col_nombre: str,
+    col_telefono: str,
+    bajas: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     if col_nombre not in df.columns or col_telefono not in df.columns:
         raise ErrorDatos("Las columnas seleccionadas no existen en el archivo.")
     if col_nombre == col_telefono:
         raise ErrorDatos("Las columnas de nombre y teléfono deben ser diferentes.")
 
+    bajas = bajas or {}
+    vistos: dict[str, str] = {}
     contactos: list[dict[str, Any]] = []
     for indice, fila in df.iterrows():
         valor_nombre = fila[col_nombre]
         nombre = "" if pd.isna(valor_nombre) else str(valor_nombre).strip()
         nombre = re.sub(r"\s+", " ", nombre)
-        telefono = normalizar_telefono(fila[col_telefono])
+        analisis = analizar_telefono(fila[col_telefono])
+        telefono = analisis["telefono"]
+        en_baja = bool(telefono and telefono in bajas)
         motivos: list[str] = []
-        if not nombre:
-            motivos.append("Sin nombre")
-        if not telefono:
-            motivos.append("Sin teléfono")
-        elif not telefono_es_valido(telefono):
-            motivos.append(f"Teléfono inválido ({len(telefono)} dígitos)")
+        if en_baja:
+            motivos.append("En baja (no contactar)")
+        else:
+            if not nombre:
+                motivos.append("Sin nombre")
+            if not analisis["valido"]:
+                motivos.append(analisis["motivo"] or "Teléfono inválido")
+            elif telefono in vistos:
+                motivos.append(f"Teléfono duplicado de {vistos[telefono]}")
+            if analisis["valido"] and telefono and nombre:
+                vistos.setdefault(telefono, nombre)
         contactos.append({
             "id": int(indice),
             "nombre": nombre,
             "telefono": telefono,
             "valido": not motivos,
             "motivo": ". ".join(motivos),
+            "en_baja": en_baja,
+            "pais": analisis["pais"],
         })
     return contactos
 
@@ -226,13 +328,19 @@ def construir_contactos(
 class GestorEnvios:
     """Mantiene la base cargada y controla el hilo de envío."""
 
-    def __init__(self, archivo_inicial: Path | None = None):
+    def __init__(
+        self,
+        archivo_inicial: Path | None = None,
+        motor_fabrica: Callable[[], Any] | None = None,
+    ):
         self._lock = threading.RLock()
         self._archivo_inicial = Path(archivo_inicial or ARCHIVO_POR_DEFECTO)
+        self._motor_fabrica = motor_fabrica
         self._df_crudo: pd.DataFrame | None = None
         self._columnas: list[str] = []
         self._mapeo: dict[str, str | None] = {"nombre": None, "telefono": None}
         self._contactos: list[dict[str, Any]] = []
+        self._bajas: dict[str, dict[str, str]] = self._cargar_bajas()
         self._nombre_archivo = ""
         self._error_carga = ""
         self._hilo: threading.Thread | None = None
@@ -325,7 +433,118 @@ class GestorEnvios:
                 "contactos": [dict(c) for c in self._contactos],
                 "total": len(self._contactos),
                 "error_carga": self._error_carga,
+                "bajas": self._lista_bajas(),
             }
+
+    @staticmethod
+    def _cargar_bajas() -> dict[str, dict[str, str]]:
+        try:
+            contenido = json.loads(ARCHIVO_BAJAS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(contenido, list):
+            return {}
+        bajas: dict[str, dict[str, str]] = {}
+        for elemento in contenido:
+            if not isinstance(elemento, dict):
+                continue
+            analisis = analizar_telefono(elemento.get("telefono"))
+            if not analisis["valido"]:
+                continue
+            telefono = analisis["telefono"]
+            bajas[telefono] = {
+                "telefono": telefono,
+                "nombre": str(elemento.get("nombre") or "").strip()[:120],
+                "fecha": str(elemento.get("fecha") or ""),
+            }
+        return bajas
+
+    def _lista_bajas(self) -> list[dict[str, str]]:
+        return [
+            dict(item)
+            for item in sorted(
+                self._bajas.values(),
+                key=lambda valor: (valor.get("nombre", "").lower(), valor["telefono"]),
+            )
+        ]
+
+    def _guardar_bajas(self) -> None:
+        with self._lock:
+            contenido = json.dumps(self._lista_bajas(), ensure_ascii=False, indent=2)
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            temporal = ARCHIVO_BAJAS.with_suffix(ARCHIVO_BAJAS.suffix + ".tmp")
+            temporal.write_text(contenido, encoding="utf-8")
+            temporal.replace(ARCHIVO_BAJAS)
+        except OSError as exc:
+            raise ErrorDatos(f"No se pudo guardar la lista de bajas: {exc}") from exc
+
+    def _recalcular_contactos(self) -> None:
+        with self._lock:
+            if self._df_crudo is None:
+                return
+            col_nombre = self._mapeo.get("nombre")
+            col_telefono = self._mapeo.get("telefono")
+            if not col_nombre or not col_telefono:
+                return
+            self._contactos = construir_contactos(
+                self._df_crudo, col_nombre, col_telefono, self._bajas
+            )
+
+    def agregar_baja(self, telefono: Any, nombre: Any = "") -> dict[str, Any]:
+        if self.esta_ocupado():
+            raise ErrorEnvio("No puedes cambiar las bajas con un envío en curso.")
+        analisis = analizar_telefono(telefono)
+        if not analisis["valido"]:
+            raise ErrorDatos("El teléfono no es válido para registrar la baja.")
+        numero = analisis["telefono"]
+        with self._lock:
+            self._bajas[numero] = {
+                "telefono": numero,
+                "nombre": str(nombre or "").strip()[:120],
+                "fecha": ahora_iso(),
+            }
+        self._guardar_bajas()
+        self._recalcular_contactos()
+        return self.datos_publicos()
+
+    def quitar_baja(self, telefono: Any) -> dict[str, Any]:
+        if self.esta_ocupado():
+            raise ErrorEnvio("No puedes cambiar las bajas con un envío en curso.")
+        analisis = analizar_telefono(telefono)
+        if not analisis["valido"]:
+            raise ErrorDatos("El teléfono no es válido.")
+        numero = analisis["telefono"]
+        with self._lock:
+            existia = self._bajas.pop(numero, None) is not None
+        if existia:
+            self._guardar_bajas()
+            self._recalcular_contactos()
+        return self.datos_publicos()
+
+    def generar_reporte_csv(self, incluir_telefonos: bool = False) -> str:
+        """Genera un CSV con los resultados; por defecto omite los teléfonos."""
+        with self._lock:
+            resultados = [dict(r) for r in self._resultados]
+            cabecera = ["Hora", "Nombre", "Estado", "Detalle"]
+            if incluir_telefonos:
+                cabecera.insert(2, "Telefono")
+            salida = io.StringIO()
+            salida.write("\ufeff")
+            escritor = csv.writer(salida, delimiter=";", lineterminator="\r\n")
+            escritor.writerow(cabecera)
+            for resultado in resultados:
+                fila = [resultado.get("hora", ""), resultado.get("nombre", "")]
+                detalle = str(resultado.get("detalle", ""))
+                if incluir_telefonos:
+                    fila.append(f"+{resultado.get('telefono', '')}")
+                else:
+                    detalle = re.sub(
+                        r"\+?\d[\d\s().-]{6,}\d", "[teléfono]", detalle
+                    )
+                fila.extend([resultado.get("estado", ""), detalle])
+                escritor.writerow(fila)
+        return salida.getvalue()
 
     def _aplicar_dataframe(
         self,
@@ -339,8 +558,10 @@ class GestorEnvios:
             col_telefono = mapeo_forzado.get("telefono")
         else:
             col_nombre, col_telefono = detectar_columnas(df)
-        contactos = construir_contactos(df, col_nombre, col_telefono)
         with self._lock:
+            contactos = construir_contactos(
+                df, col_nombre, col_telefono, self._bajas
+            )
             self._df_crudo = df
             self._columnas = columnas
             self._mapeo = {"nombre": col_nombre, "telefono": col_telefono}
@@ -359,15 +580,18 @@ class GestorEnvios:
     def restaurar(self) -> dict[str, Any]:
         if self.esta_ocupado():
             raise ErrorEnvio("No puedes cambiar los contactos con un envío en curso.")
+        ruta = self._archivo_inicial
+        if not ruta.exists() and ARCHIVO_EJEMPLO.exists():
+            ruta = ARCHIVO_EJEMPLO
         try:
-            datos = self._archivo_inicial.read_bytes()
+            datos = ruta.read_bytes()
         except OSError as exc:
             raise ErrorDatos(
                 f"No se encontró la base principal ({self._archivo_inicial.name}). "
                 "Sube un archivo de Excel o CSV."
             ) from exc
-        df = leer_dataframe(datos, self._archivo_inicial.name)
-        return self._aplicar_dataframe(df, self._archivo_inicial.name)
+        df = leer_dataframe(datos, ruta.name)
+        return self._aplicar_dataframe(df, ruta.name)
 
     def mapear(self, col_nombre: Any, col_telefono: Any) -> dict[str, Any]:
         if self.esta_ocupado():
@@ -416,10 +640,15 @@ class GestorEnvios:
                 if valor < 0 or valor >= len(self._contactos):
                     raise ErrorEnvio("Uno de los contactos seleccionados no existe.")
                 contacto = self._contactos[valor]
+                if contacto.get("en_baja"):
+                    raise ErrorEnvio(
+                        f"El contacto «{contacto['nombre'] or 'Sin nombre'}» está "
+                        "marcado como baja y no se puede seleccionar."
+                    )
                 if not contacto["valido"]:
                     raise ErrorEnvio(
                         f"El contacto «{contacto['nombre'] or 'Sin nombre'}» tiene un "
-                        "teléfono inválido. Quítalo de la selección."
+                        "teléfono inválido o duplicado. Quítalo de la selección."
                     )
                 seleccionados.append(dict(contacto))
 
@@ -439,6 +668,11 @@ class GestorEnvios:
                         f"Los tiempos de espera deben estar entre 0 y {int(MAX_DEMORA)} segundos."
                     )
                 demoras_limpias[clave] = round(numero, 2)
+
+            if not simulacion and self._motor_fabrica is None:
+                disponible, detalle = motor_disponible()
+                if not disponible:
+                    raise ErrorEnvio(detalle)
 
             if self._hilo is not None and self._hilo.is_alive():
                 raise ErrorEnvio("El envío anterior aún se está cerrando. Intenta de nuevo.")
@@ -511,12 +745,8 @@ class GestorEnvios:
         return not self._detener.is_set()
 
     @staticmethod
-    def _cerrar_pestana(pg: Any) -> None:
-        try:
-            pg.hotkey("ctrl", "w")
-            time.sleep(0.15)
-        except Exception:
-            pass
+    def _crear_motor() -> MotorWhatsAppWeb:
+        return MotorWhatsAppWeb(PERFIL_NAVEGADOR)
 
     def _bucle(
         self,
@@ -525,133 +755,19 @@ class GestorEnvios:
         demoras: dict[str, float],
         simulacion: bool,
     ) -> None:
-        pg = None
         try:
-            if not simulacion:
-                try:
-                    import pyautogui as pg_mod
-                    pg = pg_mod
-                except Exception as exc:
-                    raise RuntimeError(
-                        f"No se pudo cargar pyautogui: {exc}"
-                    ) from exc
-
-            for posicion, contacto in enumerate(seleccion, start=1):
-                if self._detener.is_set():
-                    break
-                if not self._esperar_reanudacion():
-                    break
-                with self._lock:
-                    if self._detener.is_set():
-                        break
-                    self._contacto_actual = {
-                        "id": contacto["id"],
-                        "nombre": contacto["nombre"],
-                        "telefono": contacto["telefono"],
-                        "posicion": posicion,
-                    }
-                nombre = contacto["nombre"]
-                mensaje = personalizar_mensaje(plantilla, contacto)
-
-                if simulacion:
-                    self._log(
-                        "info",
-                        f"[{posicion}/{self._total}] Simulado → {nombre} "
-                        f"({contacto['telefono']})",
-                    )
-                    self._registrar_resultado(
-                        contacto, "simulado", "Mensaje personalizado generado"
-                    )
-                    if not self._dormir(0.4):
-                        break
-                    continue
-
-                url = construir_url(contacto["telefono"], mensaje)
-                self._log(
-                    "info",
-                    f"[{posicion}/{self._total}] Abriendo WhatsApp Web para "
-                    f"{nombre} ({contacto['telefono']})…",
-                )
-                try:
-                    abierto = bool(webbrowser.open_new_tab(url))
-                except Exception as exc:
-                    self._log("error", f"No se pudo abrir el navegador: {exc}")
-                    abierto = False
-                if not abierto:
-                    self._registrar_resultado(
-                        contacto,
-                        "error",
-                        "No se pudo abrir una pestaña en el navegador",
-                    )
-                    if not self._dormir(demoras["entre"]):
-                        break
-                    continue
-
-                if not self._dormir(demoras["carga"]):
-                    self._cerrar_pestana(pg)
-                    break
-                if not self._dormir(demoras["envio"]):
-                    self._cerrar_pestana(pg)
-                    break
-                if not self._esperar_reanudacion():
-                    self._cerrar_pestana(pg)
-                    break
-
-                try:
-                    pg.press("enter")
-                except Exception as exc:
-                    self._cerrar_pestana(pg)
-                    self._registrar_resultado(
-                        contacto, "error", f"No se pudo pulsar Enter: {exc}"
-                    )
-                    if not self._dormir(demoras["entre"]):
-                        break
-                    continue
-
-                self._log("ok", f"Mensaje enviado a {nombre}.")
-                self._dormir(demoras["cierre"])
-                self._cerrar_pestana(pg)
-                self._registrar_resultado(
-                    contacto, "enviado", "Enter pulsado y pestaña cerrada"
-                )
-                if self._detener.is_set():
-                    break
-                if not self._dormir(demoras["entre"]):
-                    break
-
+            if simulacion:
+                self._bucle_simulacion(seleccion, plantilla)
+            else:
+                self._bucle_real(seleccion, plantilla, demoras)
+            self._cerrar_trabajo(simulacion)
+        except MotorFatal as exc:
             with self._lock:
                 self._contacto_actual = None
                 self._finalizado_en = ahora_iso()
-                if self._detener.is_set():
-                    self._estado = "detenido"
-                    self._log(
-                        "warning",
-                        f"Envío detenido. Se procesaron {self._procesados} "
-                        f"de {self._total} contactos.",
-                    )
-                else:
-                    self._estado = "finalizado"
-                    enviados = sum(
-                        1 for r in self._resultados if r["estado"] == "enviado"
-                    )
-                    simulados = sum(
-                        1 for r in self._resultados if r["estado"] == "simulado"
-                    )
-                    errores = sum(
-                        1 for r in self._resultados if r["estado"] == "error"
-                    )
-                    if simulacion:
-                        self._log(
-                            "ok",
-                            f"Simulación completada: {simulados} de {self._total} "
-                            f"contactos, {errores} error(es).",
-                        )
-                    else:
-                        self._log(
-                            "ok",
-                            f"Proceso finalizado: {enviados} enviados, "
-                            f"{errores} error(es).",
-                        )
+                self._estado = "error"
+                self._error = str(exc)
+                self._log("error", f"El envío se detuvo por un error: {exc}")
         except Exception as exc:  # error inesperado del proceso
             with self._lock:
                 self._contacto_actual = None
@@ -659,3 +775,157 @@ class GestorEnvios:
                 self._estado = "error"
                 self._error = str(exc)
                 self._log("error", f"El envío se detuvo por un error: {exc}")
+
+    def _marcar_contacto(
+        self, contacto: dict[str, Any], posicion: int
+    ) -> None:
+        with self._lock:
+            self._contacto_actual = {
+                "id": contacto["id"],
+                "nombre": contacto["nombre"],
+                "telefono": contacto["telefono"],
+                "posicion": posicion,
+            }
+
+    def _bucle_simulacion(
+        self, seleccion: list[dict[str, Any]], plantilla: str
+    ) -> None:
+        for posicion, contacto in enumerate(seleccion, start=1):
+            if self._detener.is_set():
+                break
+            if not self._esperar_reanudacion():
+                break
+            with self._lock:
+                if self._detener.is_set():
+                    break
+            self._marcar_contacto(contacto, posicion)
+            nombre = contacto["nombre"]
+            self._log(
+                "info",
+                f"[{posicion}/{self._total}] Simulado → {nombre} "
+                f"({contacto['telefono']})",
+            )
+            self._registrar_resultado(
+                contacto, "simulado", "Mensaje personalizado generado"
+            )
+            if not self._dormir(0.4):
+                break
+
+    def _bucle_real(
+        self,
+        seleccion: list[dict[str, Any]],
+        plantilla: str,
+        demoras: dict[str, float],
+    ) -> None:
+        fabrica = self._motor_fabrica or self._crear_motor
+        motor = fabrica()
+        try:
+            self._log("info", "Abriendo el navegador de automatización (Chromium)…")
+            while True:
+                try:
+                    motor.abrir()
+                    motor.preparar_sesion(
+                        self._log, self._reanudar.is_set, self._detener.is_set
+                    )
+                    break
+                except EnvioCancelado:
+                    if self._detener.is_set():
+                        return
+                    if not self._esperar_reanudacion():
+                        return
+                    self._log("info", "Reanudando la preparación de WhatsApp Web…")
+
+            for posicion, contacto in enumerate(seleccion, start=1):
+                if self._detener.is_set() or not self._esperar_reanudacion():
+                    break
+                with self._lock:
+                    if self._detener.is_set():
+                        break
+                self._marcar_contacto(contacto, posicion)
+                nombre = contacto["nombre"]
+                telefono = contacto["telefono"]
+                mensaje = personalizar_mensaje(plantilla, contacto)
+                url = construir_url(telefono, mensaje)
+                self._log(
+                    "info",
+                    f"[{posicion}/{self._total}] Enviando a {nombre} "
+                    f"({telefono})…",
+                )
+
+                detalle: str | None = None
+                cancelado = False
+                while True:
+                    try:
+                        detalle = motor.enviar(
+                            url,
+                            mensaje,
+                            demoras,
+                            self._log,
+                            self._reanudar.is_set,
+                            self._detener.is_set,
+                        )
+                        break
+                    except EnvioCancelado:
+                        if self._detener.is_set():
+                            cancelado = True
+                            break
+                        if not self._esperar_reanudacion():
+                            cancelado = True
+                            break
+                        self._log(
+                            "info",
+                            f"Reanudando envío a {nombre} ({telefono})…",
+                        )
+                        continue
+                    except NumeroInvalido as exc:
+                        self._log(
+                            "warning",
+                            f"El número de {nombre} (+{telefono}) no es válido "
+                            "o no está en WhatsApp.",
+                        )
+                        self._registrar_resultado(contacto, "error", str(exc))
+                        break
+                    except EnvioFallido as exc:
+                        self._registrar_resultado(contacto, "error", str(exc))
+                        break
+
+                if cancelado:
+                    break
+                if detalle is not None:
+                    self._log("ok", f"Mensaje enviado a {nombre} · {detalle}.")
+                    self._registrar_resultado(contacto, "enviado", detalle)
+                if self._detener.is_set():
+                    break
+                if not self._dormir(demoras["entre"]):
+                    break
+        finally:
+            motor.cerrar()
+
+    def _cerrar_trabajo(self, simulacion: bool) -> None:
+        with self._lock:
+            self._contacto_actual = None
+            self._finalizado_en = ahora_iso()
+            if self._detener.is_set():
+                self._estado = "detenido"
+                self._log(
+                    "warning",
+                    f"Envío detenido. Se procesaron {self._procesados} "
+                    f"de {self._total} contactos.",
+                )
+                return
+            self._estado = "finalizado"
+            enviados = sum(1 for r in self._resultados if r["estado"] == "enviado")
+            simulados = sum(1 for r in self._resultados if r["estado"] == "simulado")
+            errores = sum(1 for r in self._resultados if r["estado"] == "error")
+            if simulacion:
+                self._log(
+                    "ok",
+                    f"Simulación completada: {simulados} de {self._total} "
+                    f"contactos, {errores} error(es).",
+                )
+            else:
+                self._log(
+                    "ok",
+                    f"Proceso finalizado: {enviados} enviados, "
+                    f"{errores} error(es).",
+                )

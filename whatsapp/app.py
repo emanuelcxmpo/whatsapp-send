@@ -2,17 +2,24 @@
 from __future__ import annotations
 
 import argparse
+import hmac
+import secrets
 import threading
 import webbrowser
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from enviador import (
     DEMORAS_POR_DEFECTO,
     EXTENSIONES_PERMITIDAS,
+    MAX_ARCHIVO_BYTES,
+    MAX_FILAS,
     MENSAJE_POR_DEFECTO,
+    REGION_POR_DEFECTO,
     VARIABLES,
     ErrorDatos,
     ErrorEnvio,
@@ -26,8 +33,11 @@ app = Flask(
     template_folder=str(BASE_DIR / "templates"),
     static_folder=str(BASE_DIR / "static"),
 )
-app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = MAX_ARCHIVO_BYTES
 app.json.ensure_ascii = False
+
+APP_TOKEN = secrets.token_urlsafe(32)
+HOSTS_PERMITIDOS = {"127.0.0.1", "localhost", "::1"}
 
 gestor = GestorEnvios()
 
@@ -36,21 +46,58 @@ def _error(mensaje: str, estado: int = 400, **extra):
     return jsonify({"error": mensaje, **extra}), estado
 
 
+def _host_de(valor: str) -> str:
+    try:
+        return (urlsplit(valor).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+@app.before_request
+def _verificar_seguridad():
+    """Limita el acceso al equipo local y exige token en la API."""
+    host = _host_de(f"//{request.host or ''}")
+    if host not in HOSTS_PERMITIDOS:
+        return _error("Acceso no permitido: host no válido.", 403)
+
+    origen = request.headers.get("Origin")
+    if origen:
+        partes = urlsplit(origen)
+        if (
+            partes.scheme not in ("http", "https")
+            or (partes.hostname or "").lower() not in HOSTS_PERMITIDOS
+        ):
+            return _error("Origen no permitido.", 403)
+
+    sitio = request.headers.get("Sec-Fetch-Site")
+    if sitio and sitio not in ("same-origin", "none"):
+        return _error("Solicitud entre sitios bloqueada.", 403)
+
+    if request.path.startswith("/api/"):
+        token = request.headers.get("X-App-Token", "")
+        if not token or not hmac.compare_digest(token, APP_TOKEN):
+            return _error(
+                "Token de sesión ausente o inválido. Recarga la página.", 403
+            )
+    return None
+
+
 @app.errorhandler(RequestEntityTooLarge)
 def _archivo_grande(_exc):
-    return _error("El archivo supera el límite de 10 MB.", 413)
+    limite_mb = MAX_ARCHIVO_BYTES // (1024 * 1024)
+    return _error(f"El archivo supera el límite de {limite_mb} MB.", 413)
 
 
 @app.errorhandler(404)
 def _no_encontrado(_exc):
     if request.path.startswith("/api/"):
         return _error("Recurso no encontrado.", 404)
-    return render_template("index.html"), 404
+    return render_template("index.html", app_token=APP_TOKEN), 404
 
 
 @app.get("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", app_token=APP_TOKEN)
 
 
 @app.get("/api/inicial")
@@ -62,6 +109,9 @@ def inicial():
         "variables": list(VARIABLES),
         "trabajo": gestor.snapshot(),
         "extensiones": sorted(EXTENSIONES_PERMITIDAS),
+        "max_filas": MAX_FILAS,
+        "max_mb": MAX_ARCHIVO_BYTES // (1024 * 1024),
+        "region": REGION_POR_DEFECTO,
     })
 
 
@@ -100,6 +150,44 @@ def restaurar_contactos():
     except (ErrorDatos, ErrorEnvio) as exc:
         return _error(str(exc), 409 if isinstance(exc, ErrorEnvio) else 400)
     return jsonify(datos)
+
+
+@app.post("/api/bajas")
+def agregar_baja():
+    payload = request.get_json(silent=True) or {}
+    try:
+        datos = gestor.agregar_baja(payload.get("telefono"), payload.get("nombre") or "")
+    except (ErrorDatos, ErrorEnvio) as exc:
+        return _error(str(exc), 409 if isinstance(exc, ErrorEnvio) else 400)
+    return jsonify(datos)
+
+
+@app.post("/api/bajas/quitar")
+def quitar_baja():
+    payload = request.get_json(silent=True) or {}
+    try:
+        datos = gestor.quitar_baja(payload.get("telefono"))
+    except (ErrorDatos, ErrorEnvio) as exc:
+        return _error(str(exc), 409 if isinstance(exc, ErrorEnvio) else 400)
+    return jsonify(datos)
+
+
+@app.post("/api/reporte")
+def exportar_reporte():
+    payload = request.get_json(silent=True) or {}
+    incluir_telefonos = payload.get("incluir_telefonos") is True
+    if not gestor.snapshot()["resultados"]:
+        return _error("Todavía no hay resultados para exportar.", 400)
+    contenido = gestor.generar_reporte_csv(incluir_telefonos)
+    sufijo = "con-telefonos" if incluir_telefonos else "sin-telefonos"
+    nombre = f"reporte-whatsapp-{datetime.now():%Y%m%d-%H%M%S}-{sufijo}.csv"
+    respuesta = Response(
+        contenido.encode("utf-8"),
+        mimetype="text/csv; charset=utf-8",
+    )
+    respuesta.headers["Content-Disposition"] = f'attachment; filename="{nombre}"'
+    respuesta.headers["Cache-Control"] = "no-store"
+    return respuesta
 
 
 @app.post("/api/enviar")
